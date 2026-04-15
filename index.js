@@ -2,6 +2,17 @@ const { serve } = require('@hono/node-server');
 const { Hono } = require('hono');
 const { cors } = require('hono/cors');
 
+require('dotenv').config();
+const nodemailer = require('nodemailer');
+
+const transporter = nodemailer.createTransport({
+  service: 'gmail',
+  auth: {
+    user: process.env.GMAIL_USER || 'dummy@gmail.com',
+    pass: process.env.GMAIL_PASS || 'dummy-pass'
+  }
+});
+
 const app = new Hono();
 
 // Enable CORS because Angular is usually on port 4200
@@ -67,7 +78,13 @@ const mockData = {
     { time: "10:45 AM", available: true },
     { time: "11:30 AM", available: false },
     { time: "12:15 PM", available: true }
-  ]
+  ],
+  stats: {
+    totalSessions: 8,
+    completed: 5,
+    pending: 3,
+    walkinQueue: 3
+  }
 };
 
 // Login API
@@ -152,6 +169,68 @@ app.delete('/api/appointments/:id', (c) => {
   const id = parseInt(c.req.param('id'), 10);
   mockData.upcomingAppointments = mockData.upcomingAppointments.filter(app => app.id !== id);
   return c.json({ success: true, message: "Appointment deleted" });
+});
+
+app.get('/api/admin/dashboard', (c) => {
+  return c.json({
+    success: true,
+    stats: mockData.stats,
+    queue: mockData.queue,
+    upcomingAppointments: mockData.upcomingAppointments
+  });
+});
+
+app.post('/api/appointments/call', async (c) => {
+  const body = await c.req.json();
+  const { sessionId } = body;
+  
+  let studentEmail = mockData.user.email;
+  let message = "It is now your turn for your appointment!";
+
+  if (sessionId) {
+    const idx = mockData.upcomingAppointments.findIndex(app => app.id === sessionId);
+    if (idx !== -1) {
+      const appt = mockData.upcomingAppointments[idx];
+      mockData.stats.completed += 1;
+      mockData.stats.pending = Math.max(0, mockData.stats.pending - 1);
+      message = `Hello! It is your turn for your session: ${appt.detail}.`;
+      mockData.upcomingAppointments.splice(idx, 1);
+    }
+  } else {
+    // Calling from walk-in queue
+    if (mockData.queue.peopleAhead > 0) {
+      mockData.queue.peopleAhead -= 1;
+      mockData.stats.completed += 1;
+      mockData.stats.walkinQueue = mockData.queue.peopleAhead;
+      message = "You have been called from the walk-in queue. Please proceed to the Guidance Office.";
+      if (mockData.queue.peopleAhead === 0) {
+        mockData.queue.joinedQueue = false;
+        mockData.queue.estimatedWait = "0 mins";
+      } else {
+        mockData.queue.estimatedWait = (mockData.queue.peopleAhead * 8) + " mins";
+      }
+    }
+  }
+
+  // Send Email
+  try {
+    await transporter.sendMail({
+      from: process.env.GMAIL_USER || 'dummy@gmail.com',
+      to: studentEmail,
+      subject: "Guidance Office - It's your turn!",
+      text: message
+    });
+    console.log(`Email successfully sent to ${studentEmail}`);
+  } catch (err) {
+    console.error("Failed to send email:", err.message);
+  }
+
+  return c.json({ 
+    success: true, 
+    stats: mockData.stats, 
+    queue: mockData.queue, 
+    upcomingAppointments: mockData.upcomingAppointments 
+  });
 });
 
 serve(app, (info) => {
